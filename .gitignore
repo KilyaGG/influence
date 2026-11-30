@@ -1,0 +1,13 @@
+/target
+**/*.rs.bk
+*.apk
+*.aab
+android/.gradle
+android/build
+android/app/build
+android/local.properties
+android/app/src/main/jniLibs/**/*.so
+influence_save.json
+influence_settings.json
+.DS_Store
+Thumbs.db

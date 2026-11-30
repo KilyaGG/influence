@@ -1,0 +1,13 @@
+[package]
+name = "influence-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "influence"
+path = "src/main.rs"
+
+[dependencies]
+influence-app.workspace = true
+macroquad.workspace = true
