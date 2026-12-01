@@ -11,7 +11,8 @@ use macroquad::prelude::*;
 
 use crate::camera::GameCamera;
 use crate::theme::{
-    color_from_rgb, is_mobile, lerp_color, scale_rgb, with_alpha, NEUTRAL_BASE, TEXT_PRIMARY,
+    color_from_rgb, hud_scale, is_mobile, lerp_color, scale_rgb, with_alpha, NEUTRAL_BASE,
+    TEXT_PRIMARY,
 };
 
 const MAX_BATCH_VERTICES: usize = 8_000;
@@ -24,6 +25,57 @@ const LEVEL_STRINGS: [&str; 65] = [
     "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61",
     "62", "63", "64",
 ];
+
+const BOARD_FONT_TIERS_DESKTOP: [u16; 2] = [20, 40];
+const BOARD_FONT_TIERS_MOBILE: [u16; 3] = [24, 48, 84];
+const MAX_BOARD_FONT_TIERS: usize = 3;
+
+#[inline]
+fn effective_lod_zoom(zoom: f32, hud_scale: f32, mobile: bool) -> f32 {
+    if mobile {
+        zoom / hud_scale.max(1.0)
+    } else {
+        zoom
+    }
+}
+
+#[inline]
+fn select_board_font_tier(target_px: f32, mobile: bool) -> (usize, u16, f32) {
+    let (idx, base) = if mobile {
+        if target_px <= 28.0 {
+            (0, BOARD_FONT_TIERS_MOBILE[0])
+        } else if target_px <= 56.0 {
+            (1, BOARD_FONT_TIERS_MOBILE[1])
+        } else {
+            (2, BOARD_FONT_TIERS_MOBILE[2])
+        }
+    } else if target_px <= 24.0 {
+        (0, BOARD_FONT_TIERS_DESKTOP[0])
+    } else {
+        (1, BOARD_FONT_TIERS_DESKTOP[1])
+    };
+    (idx, base, target_px / base as f32)
+}
+
+/// Pre-populates the board font atlas with all digit and combat-popup glyphs at the
+/// fixed raster tiers so pinch-to-zoom never triggers glyph rasterization or atlas uploads.
+pub fn prewarm_board_font(font: &Font) {
+    if is_mobile() {
+        for &sz in &BOARD_FONT_TIERS_MOBILE {
+            let _ = measure_text("0123456789+-", Some(font), sz, 1.0);
+        }
+        for &sz in &[BOARD_FONT_TIERS_MOBILE[0], BOARD_FONT_TIERS_MOBILE[1]] {
+            let _ = measure_text("ОТБИТО", Some(font), sz, 1.0);
+        }
+    } else {
+        for &sz in &BOARD_FONT_TIERS_DESKTOP {
+            let _ = measure_text("0123456789+-", Some(font), sz, 1.0);
+        }
+        for &sz in &BOARD_FONT_TIERS_DESKTOP {
+            let _ = measure_text("ОТБИТО", Some(font), sz, 1.0);
+        }
+    }
+}
 
 #[derive(Copy, Clone, Eq, PartialEq)]
 enum RenderLod {
@@ -250,8 +302,8 @@ pub struct BoardRenderer {
     target_gen: u32,
     profiles: Vec<CellVisualProfile>,
     scratch_ring: Vec<(f32, f32)>,
-    cached_font_size: u16,
-    level_dims: [(f32, f32); 65],
+    tier_warmed: [bool; MAX_BOARD_FONT_TIERS],
+    tier_level_dims: [[(f32, f32); 65]; MAX_BOARD_FONT_TIERS],
 }
 
 impl Default for BoardRenderer {
@@ -275,8 +327,8 @@ impl BoardRenderer {
             target_gen: 0,
             profiles: Vec::new(),
             scratch_ring: Vec::with_capacity(32),
-            cached_font_size: 0,
-            level_dims: [(-1.0, 0.0); 65],
+            tier_warmed: [false; MAX_BOARD_FONT_TIERS],
+            tier_level_dims: [[(-1.0, 0.0); 65]; MAX_BOARD_FONT_TIERS],
         }
     }
 
@@ -958,7 +1010,9 @@ impl BoardRenderer {
 
         let sw = screen_width();
         let sh = screen_height();
-        let lod = RenderLod::from_zoom(camera.zoom);
+        let mobile = is_mobile();
+        let eff_zoom = effective_lod_zoom(camera.zoom, hud_scale(), mobile);
+        let lod = RenderLod::from_zoom(eff_zoom);
         let (aabb_min, aabb_max) = camera.visible_world_bounds_with_size(sw, sh, 1.6);
 
         params
@@ -1125,14 +1179,19 @@ impl BoardRenderer {
         let half_w = sw * 0.5;
         let half_h = sh * 0.5;
 
-        if draw_numbers && camera.zoom >= 11.5 {
-            let max_font = if is_mobile() { 84.0 } else { 40.0 };
-            let font_size = (camera.zoom * 0.34).clamp(9.0, max_font).round() as u16;
-            if self.cached_font_size != font_size {
-                self.cached_font_size = font_size;
-                self.level_dims = [(-1.0, 0.0); 65];
+        let number_min_zoom = if mobile { 13.5 } else { 11.5 };
+        let shadow_min_zoom = if mobile { 16.5 } else { 14.0 };
+
+        if draw_numbers && eff_zoom >= number_min_zoom {
+            let max_font = if mobile { 84.0 } else { 40.0 };
+            let target_px = (camera.zoom * 0.34).clamp(9.0, max_font);
+            let (tier_idx, base_font_size, font_scale) = select_board_font_tier(target_px, mobile);
+            if !self.tier_warmed[tier_idx] {
+                let _ = measure_text("0123456789", Some(font), base_font_size, 1.0);
+                self.tier_warmed[tier_idx] = true;
             }
-            let draw_shadow = camera.zoom >= 14.0;
+            let draw_shadow =
+                eff_zoom >= shadow_min_zoom && (!mobile || self.visible_ids.len() <= 220);
 
             for i in 0..self.visible_ids.len() {
                 let cid = self.visible_ids[i];
@@ -1154,17 +1213,17 @@ impl BoardRenderer {
                 };
 
                 let lvl = cell.level as usize;
-                let (label_str, dims_w, dims_oy) = if lvl < LEVEL_STRINGS.len() {
+                let (label_str, base_w, base_oy) = if lvl < LEVEL_STRINGS.len() {
                     let s = LEVEL_STRINGS[lvl];
-                    if self.level_dims[lvl].0 < 0.0 {
-                        let d = measure_text(s, Some(font), font_size, 1.0);
-                        self.level_dims[lvl] = (d.width, d.offset_y);
+                    if self.tier_level_dims[tier_idx][lvl].0 < 0.0 {
+                        let d = measure_text(s, Some(font), base_font_size, 1.0);
+                        self.tier_level_dims[tier_idx][lvl] = (d.width, d.offset_y);
                     }
-                    let (w, oy) = self.level_dims[lvl];
+                    let (w, oy) = self.tier_level_dims[tier_idx][lvl];
                     (None, w, oy)
                 } else {
                     let owned = cell.level.to_string();
-                    let d = measure_text(&owned, Some(font), font_size, 1.0);
+                    let d = measure_text(&owned, Some(font), base_font_size, 1.0);
                     (Some(owned), d.width, d.offset_y)
                 };
                 let label: &str = match &label_str {
@@ -1172,6 +1231,8 @@ impl BoardRenderer {
                     None => LEVEL_STRINGS[lvl],
                 };
 
+                let dims_w = base_w * font_scale;
+                let dims_oy = base_oy * font_scale;
                 let tx = sp.x - dims_w * 0.5;
                 let ty = sp.y + dims_oy * 0.5;
 
@@ -1182,7 +1243,8 @@ impl BoardRenderer {
                         ty + 1.5,
                         TextParams {
                             font: Some(font),
-                            font_size,
+                            font_size: base_font_size,
+                            font_scale,
                             color: Color::new(0.0, 0.0, 0.0, 0.78),
                             ..Default::default()
                         },
@@ -1194,7 +1256,8 @@ impl BoardRenderer {
                     ty,
                     TextParams {
                         font: Some(font),
-                        font_size,
+                        font_size: base_font_size,
+                        font_scale,
                         color: txt_color,
                         ..Default::default()
                     },
@@ -1203,8 +1266,9 @@ impl BoardRenderer {
         }
 
         if let Some(vfx) = vfx {
-            let max_float = if is_mobile() { 56.0 } else { 28.0 };
-            let float_size = (camera.zoom * 0.28).clamp(12.0, max_float).round() as u16;
+            let max_float = if mobile { 56.0 } else { 28.0 };
+            let target_float_px = (camera.zoom * 0.28).clamp(12.0, max_float);
+            let (_, float_base, float_scale) = select_board_font_tier(target_float_px, mobile);
             for f in &vfx.floaters {
                 let progress = (f.elapsed / f.duration).clamp(0.0, 1.0);
                 let mut sp = camera.project_world_to_screen(f.pos, half_w, half_h);
@@ -1213,14 +1277,15 @@ impl BoardRenderer {
                     continue;
                 }
                 let alpha = 1.0 - progress.powf(1.8);
-                let dims = measure_text(&f.text, Some(font), float_size, 1.0);
+                let dims = measure_text(&f.text, Some(font), float_base, float_scale);
                 draw_text_ex(
                     &f.text,
                     sp.x - dims.width * 0.5,
                     sp.y + dims.offset_y * 0.5,
                     TextParams {
                         font: Some(font),
-                        font_size: float_size,
+                        font_size: float_base,
+                        font_scale: float_scale,
                         color: with_alpha(f.color, alpha),
                         ..Default::default()
                     },
@@ -1423,5 +1488,52 @@ mod tests {
         };
         let editor_prof = compute_cell_profile(board.get(CellId(0)).unwrap(), &editor_params);
         assert!((editor_prof.ratio - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn board_font_tiers_stay_bounded_and_scale_smoothly() {
+        let mut desktop_bases = HashSet::new();
+        for px in 9..=40 {
+            let target = px as f32;
+            let (idx, base, scale) = select_board_font_tier(target, false);
+            assert!(idx < BOARD_FONT_TIERS_DESKTOP.len());
+            assert_eq!(base, BOARD_FONT_TIERS_DESKTOP[idx]);
+            desktop_bases.insert(base);
+            assert!((base as f32 * scale - target).abs() < 1e-4);
+            assert!((0.35..=1.25).contains(&scale), "desktop scale out of range: {scale}");
+        }
+        assert_eq!(desktop_bases.len(), BOARD_FONT_TIERS_DESKTOP.len());
+
+        let mut mobile_bases = HashSet::new();
+        for px in 9..=84 {
+            let target = px as f32;
+            let (idx, base, scale) = select_board_font_tier(target, true);
+            assert!(idx < BOARD_FONT_TIERS_MOBILE.len());
+            assert_eq!(base, BOARD_FONT_TIERS_MOBILE[idx]);
+            mobile_bases.insert(base);
+            assert!((base as f32 * scale - target).abs() < 1e-4);
+            assert!((0.35..=1.25).contains(&scale), "mobile scale out of range: {scale}");
+        }
+        assert_eq!(mobile_bases.len(), BOARD_FONT_TIERS_MOBILE.len());
+    }
+
+    #[test]
+    fn mobile_lod_scales_with_hud_scale_while_desktop_unchanged() {
+        assert_eq!(effective_lod_zoom(18.0, 2.5, false), 18.0);
+        assert!(RenderLod::from_zoom(effective_lod_zoom(18.0, 2.5, false)) == RenderLod::Close);
+
+        // Mobile overview zooms on 1080p (~2.6 scale) and 1440p (~3.47 scale) must drop to Far LOD.
+        let eff_1080 = effective_lod_zoom(16.9, 2.6, true);
+        assert!(eff_1080 < 10.0);
+        assert!(RenderLod::from_zoom(eff_1080) == RenderLod::Far);
+
+        let eff_1440 = effective_lod_zoom(22.5, 3.47, true);
+        assert!(eff_1440 < 10.0);
+        assert!(RenderLod::from_zoom(eff_1440) == RenderLod::Far);
+
+        // Close-up mobile zoom remains in Close LOD.
+        let eff_close = effective_lod_zoom(60.0, 2.6, true);
+        assert!(eff_close >= 18.0);
+        assert!(RenderLod::from_zoom(eff_close) == RenderLod::Close);
     }
 }

@@ -5,13 +5,17 @@ const CASCADIA_MONO_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Cascadi
 /// Shared embedded assets loaded once at startup.
 pub struct AppAssets {
     pub font: Font,
+    pub board_font: Font,
 }
 
 impl AppAssets {
     pub fn load() -> Self {
         let font = load_ttf_font_from_bytes(CASCADIA_MONO_BYTES)
             .expect("Embedded CascadiaMono.ttf must parse cleanly");
-        Self { font }
+        let board_font = load_ttf_font_from_bytes(CASCADIA_MONO_BYTES)
+            .expect("Embedded CascadiaMono.ttf must parse cleanly");
+        crate::renderer::prewarm_board_font(&board_font);
+        Self { font, board_font }
     }
 }
 

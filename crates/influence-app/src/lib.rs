@@ -157,7 +157,7 @@ pub async fn run_app() {
                     engine,
                     camera,
                     vfx,
-                    &assets.font,
+                    &assets.board_font,
                     time,
                     perspective_player,
                 );
@@ -371,7 +371,7 @@ pub async fn run_app() {
                 }
             }
             AppScreen::MapEditor(editor) => {
-                match editor.update_and_draw(&assets.font, dt, time) {
+                match editor.update_and_draw(&assets.font, &assets.board_font, dt, time) {
                     EditorAction::None => {}
                     EditorAction::BackToMenu => {
                         next_screen = Some(AppScreen::MainMenu);

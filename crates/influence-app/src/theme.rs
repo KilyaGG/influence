@@ -113,6 +113,26 @@ where
     lo
 }
 
+/// Estimates the largest integer font size in `[min_size, max_size]` from a single
+/// width measurement at `max_size`, avoiding multi-size glyph rasterization in the atlas.
+pub fn estimate_fitted_font_size(
+    max_size: u16,
+    min_size: u16,
+    max_width: f32,
+    width_at_max: f32,
+) -> u16 {
+    let min_size = min_size.min(max_size);
+    if max_size <= min_size
+        || max_width <= 0.0
+        || width_at_max <= max_width
+        || width_at_max <= 0.0
+    {
+        return max_size;
+    }
+    let scaled = ((max_size as f32) * (max_width / width_at_max)).floor() as u16;
+    scaled.clamp(min_size, max_size)
+}
+
 /// Finds the largest font size in `[min_size, max_size]` so `text` fits within `max_width`.
 pub fn fit_font_size(
     font: &Font,
@@ -121,9 +141,12 @@ pub fn fit_font_size(
     min_size: u16,
     max_width: f32,
 ) -> u16 {
-    fit_font_size_with(max_size, min_size, max_width, |sz| {
-        measure_text(text, Some(font), sz, 1.0).width
-    })
+    let min_size = min_size.min(max_size);
+    if max_size <= min_size || max_width <= 0.0 || text.is_empty() {
+        return max_size;
+    }
+    let width_at_max = measure_text(text, Some(font), max_size, 1.0).width;
+    estimate_fitted_font_size(max_size, min_size, max_width, width_at_max)
 }
 
 /// Finds the largest font size in `[min_size, max_size]` so `left + right` fits within `max_width`.
@@ -135,10 +158,13 @@ pub fn fit_two_tone_font_size(
     min_size: u16,
     max_width: f32,
 ) -> u16 {
-    fit_font_size_with(max_size, min_size, max_width, |sz| {
-        measure_text(left, Some(font), sz, 1.0).width
-            + measure_text(right, Some(font), sz, 1.0).width
-    })
+    let min_size = min_size.min(max_size);
+    if max_size <= min_size || max_width <= 0.0 || (left.is_empty() && right.is_empty()) {
+        return max_size;
+    }
+    let width_at_max = measure_text(left, Some(font), max_size, 1.0).width
+        + measure_text(right, Some(font), max_size, 1.0).width;
+    estimate_fitted_font_size(max_size, min_size, max_width, width_at_max)
 }
 
 #[inline]
@@ -389,7 +415,10 @@ pub fn wrap_text(font: &Font, text: &str, size: u16, max_width: f32) -> Vec<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_font_size_with, hud_scale_for, sf_for, ui_scale_for, wrap_text_with};
+    use super::{
+        estimate_fitted_font_size, fit_font_size_with, hud_scale_for, sf_for, ui_scale_for,
+        wrap_text_with,
+    };
 
     fn char_width_10px(s: &str) -> f32 {
         s.chars().count() as f32 * 10.0
@@ -480,5 +509,14 @@ mod tests {
 
         let sz_floor = fit_font_size_with(36, 16, 40.0, |sz| sz as f32 * 6.0);
         assert_eq!(sz_floor, 16);
+    }
+
+    #[test]
+    fn estimate_fitted_font_size_matches_linear_fit() {
+        assert_eq!(estimate_fitted_font_size(32, 14, 200.0, 160.0), 32);
+        assert_eq!(estimate_fitted_font_size(40, 14, 150.0, 240.0), 25);
+        assert_eq!(estimate_fitted_font_size(36, 16, 40.0, 216.0), 16);
+        assert_eq!(estimate_fitted_font_size(24, 12, 100.0, 0.0), 24);
+        assert_eq!(estimate_fitted_font_size(24, 12, 0.0, 120.0), 24);
     }
 }

@@ -131,7 +131,13 @@ impl MapEditorState {
         ColorRgb::NEUTRAL
     }
 
-    pub fn update_and_draw(&mut self, font: &Font, dt: f32, time: f32) -> EditorAction {
+    pub fn update_and_draw(
+        &mut self,
+        font: &Font,
+        board_font: &Font,
+        dt: f32,
+        time: f32,
+    ) -> EditorAction {
         let sw = screen_width();
         let sh = screen_height();
         let mobile = is_mobile();
@@ -242,7 +248,7 @@ impl MapEditorState {
             time,
         };
         self.renderer
-            .render_board_with_vfx(&params, &self.camera, None, font, true);
+            .render_board_with_vfx(&params, &self.camera, None, board_font, true);
 
         // When AddCell tool is active, draw subtle ghost slots for empty lattice coordinates.
         if self.tool == EditorTool::AddCell {
